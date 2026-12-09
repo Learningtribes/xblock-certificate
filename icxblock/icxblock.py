@@ -1,6 +1,6 @@
 """TO-DO: Write a description of what this XBlock is."""
 
-import pkg_resources
+from importlib.resources import files
 from django.template import Context, Template
 from django.contrib.auth.models import User
 from django.test.client import RequestFactory
@@ -9,7 +9,7 @@ from datetime import datetime
 
 from xblock.core import XBlock
 from xblock.fields import Scope, String, Integer, Dict
-from xblock.fragment import Fragment
+from web_fragments.fragment import Fragment
 from mako.template import Template as MakoTemplate
 
 from lms.djangoapps.grades.course_grade_factory import CourseGradeFactory
@@ -42,8 +42,11 @@ class CertificateXBlock(XBlock):
 
     def resource_string(self, path):
         """Handy helper for getting resources from our kit."""
-        data = pkg_resources.resource_string(__name__, path)
-        return data.decode("utf8")
+        return files(__package__).joinpath(path).read_text(encoding="utf-8")
+
+    def _i18n_gettext(self):
+        i18n = self.runtime.service(self, 'i18n')
+        return i18n.gettext if i18n is not None else (lambda text: text)
 
     def _get_mock_request(self, student):
         """
@@ -143,6 +146,8 @@ class CertificateXBlock(XBlock):
 
     def get_grades_summary(self):
         grades_summary = None
+        course = None
+        student = None
         try:
             if hasattr(self.runtime, 'course_id'):
                 course = self.runtime.modulestore.get_course(self.runtime.course_id)
@@ -250,7 +255,7 @@ class CertificateXBlock(XBlock):
                                          score=percentage,
                                          threshold=self.success_threshold)
         else:
-            if student.is_staff:
+            if student and student.is_staff:
                 pdf_string = self.html_template
                 mytemplate = MakoTemplate(pdf_string)
                 certificate_issue_date = strftime_localized(self.issue_date, 'NUMBERIC_SHORT_DATE_SLASH') if self.issue_date else ''
@@ -273,7 +278,7 @@ class CertificateXBlock(XBlock):
         pdf_html, success, percentage = self.html_args()
 
         html = get_html("static/html/icxblock.html", data={
-            "_": self.ugettext,
+            "_": self._i18n_gettext(),
             "success": success,
             "title": self.title,
             "type": self.assignment_type_override or self.assignment_type,
@@ -298,7 +303,7 @@ class CertificateXBlock(XBlock):
         pdf_html, success, percentage = self.html_args()
 
         html = get_html("static/html/icxblock.html", data={
-            "_": self.ugettext,
+            "_": self._i18n_gettext(),
             "success": success,
             "title": self.title,
             "type": self.assignment_type_override or self.assignment_type,
@@ -393,5 +398,5 @@ class CertificateXBlock(XBlock):
 
 
 def get_html(path, data):
-    tplt = MakoTemplate(pkg_resources.resource_string(__name__, path))
-    return tplt.render_unicode(**data)
+    tplt = MakoTemplate(files(__package__).joinpath(path).read_text(encoding="utf-8"))
+    return tplt.render(**data)
