@@ -25,16 +25,18 @@ def get_date_format(issue_date):
 
     Studio has written this field in more than one layout over time, so the layout is
     inferred from the value rather than assumed. The position of the 4-digit year decides
-    which end it sits on; for the ambiguous two-slash cases the first component decides,
-    falling back to the historical ``%m/%d/%Y`` default when both parts could be a month
-    (``03/04/2026`` cannot be told apart and keeps the previous meaning).
+    which end it sits on; for the ambiguous two-number-first cases the first component
+    decides, falling back to the historical ``%m/%d/%Y`` default when both parts could be
+    a month (``03/04/2026`` cannot be told apart and keeps the previous meaning).
+
+    Single-digit components are accepted, so ``1/2/2026`` parses the same way as
+    ``01/02/2026``. ``%m``/``%d`` already tolerate a leading zero in both directions.
     """
-    parts = re.split(r'[/-]', issue_date)
-    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+    match = re.fullmatch(r'(\d{1,4})([/-])(\d{1,2})\2(\d{1,4})', issue_date)
+    if match is None:
         return DEFAULT_NUMBERIC_SHORT_DATE_SLASH_FORMAT
 
-    first, _middle, last = parts
-    separator = issue_date[4] if len(first) == 4 else issue_date[2]
+    first, separator, _middle, last = match.groups()
 
     if len(first) == 4:                      # YYYY<sep>MM<sep>DD
         return "%Y" + separator + "%m" + separator + "%d"
@@ -80,6 +82,10 @@ def render_author_template(template_source, values):
             return match.group(0)
         return escape(str(values[name] if values[name] is not None else ''))
 
+    # `studio_submit` stores whatever the form posted, so the field can hold None when the
+    # key is absent. An empty template renders as empty instead of raising.
+    template_source = template_source or ''
+
     if re.search(r'<%|^\s*%.*:', template_source, re.MULTILINE):
         log.warning(
             "Certificate template contains Mako control syntax, which is no longer executed; "
@@ -119,8 +125,13 @@ class CertificateXBlock(XBlock):
         return files(__package__).joinpath(path).read_text(encoding="utf-8")
 
     def _i18n_gettext(self):
-        i18n = self.runtime.service(self, 'i18n')
-        return i18n.gettext if i18n is not None else (lambda text: text)
+        """Return the translator for this block.
+
+        Replaces XBlock's own ``ugettext`` helper so the port does not depend on that alias.
+        ``i18n`` is declared with ``XBlock.needs``, so a runtime either provides the service
+        or raises ``NoSuchServiceError`` -- the same contract ``ugettext`` had.
+        """
+        return self.runtime.service(self, 'i18n').gettext
 
     def _get_mock_request(self, student):
         """

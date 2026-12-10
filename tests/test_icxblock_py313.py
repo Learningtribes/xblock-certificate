@@ -193,6 +193,13 @@ class TestCertificateTemplateSafety(unittest.TestCase):
 
         self.assertIn('${not_a_real_name}', html)
 
+    def test_none_template_renders_empty_instead_of_raising(self):
+        """`studio_submit` stores whatever the form posted, so the field can hold None."""
+        html, success, _percentage = self._render(None)
+
+        self.assertTrue(success)
+        self.assertEqual(html, '')
+
     def test_staff_preview_path_does_not_execute_template_code(self):
         block = _make_block(
             field_values={
@@ -229,6 +236,26 @@ class TestIssueDateParsing(unittest.TestCase):
     def test_iso_date_parses(self):
         parsed = icxblock_module.parse_issue_date('2026-12-25')
         self.assertEqual((parsed.year, parsed.month, parsed.day), (2026, 12, 25))
+
+    def test_single_digit_components_parse(self):
+        """A one-digit month or day must not corrupt the inferred format string."""
+        cases = {
+            '1/2/2026': (2026, 1, 2),
+            '01/02/2026': (2026, 1, 2),
+            '2026/1/2': (2026, 1, 2),
+            '2026-1-2': (2026, 1, 2),
+            '3/4/2026': (2026, 3, 4),
+        }
+        for raw, expected in cases.items():
+            with self.subTest(issue_date=raw):
+                parsed = icxblock_module.parse_issue_date(raw)
+                self.assertIsNotNone(parsed, raw)
+                self.assertEqual((parsed.year, parsed.month, parsed.day), expected)
+
+    def test_out_of_range_values_return_none_instead_of_raising(self):
+        for raw in ('13/13/2026', '2026/12/25/1', '31/31/2026'):
+            with self.subTest(issue_date=raw):
+                self.assertIsNone(icxblock_module.parse_issue_date(raw))
 
     def test_unparseable_and_empty_values_return_none(self):
         for raw in ('', None, 'not a date', '1'):
