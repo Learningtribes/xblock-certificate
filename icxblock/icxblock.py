@@ -11,7 +11,7 @@ from datetime import datetime
 from html import escape
 
 from xblock.core import XBlock
-from xblock.fields import Scope, String, Integer, Dict
+from xblock.fields import Scope, String, Integer
 from web_fragments.fragment import Fragment
 from mako.template import Template as MakoTemplate
 
@@ -492,8 +492,8 @@ class CertificateXBlock(XBlock):
              """),
         ]
 
-    def get_report_html(self, user, course_key):
-        pdf_html, success, percentage = self.html_args(user, course_key)
+    def get_report_html(self, user, course):
+        pdf_html, success, percentage = self.html_args(user, course)
         return pdf_html
 
 
