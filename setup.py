@@ -28,10 +28,12 @@ setup(
     packages=[
         'icxblock',
     ],
+    python_requires='>=3.10',
+    # Native Python 3.13 / py3-master dependency ranges (matching platform runtime-public.in).
+    # `icxblock` does not import `lxml` directly; `XBlock` brings it in transitively.
     install_requires=[
-        'XBlock==1.2.9',
-        'lxml==3.8.0',
-        'web-fragments==0.2.2',
+        'XBlock>=6.1,<7',
+        'web-fragments>=4,<5',
     ],
     entry_points={
         'xblock.v1': [
