@@ -1,11 +1,14 @@
 """TO-DO: Write a description of what this XBlock is."""
 
 from importlib.resources import files
+import logging
+import re
 from django.template import Context, Template
 from django.contrib.auth.models import User
 from django.test.client import RequestFactory
-from util.date_utils import strftime_localized
+from util.date_utils import DEFAULT_NUMBERIC_SHORT_DATE_SLASH_FORMAT, strftime_localized
 from datetime import datetime
+from html import escape
 
 from xblock.core import XBlock
 from xblock.fields import Scope, String, Integer, Dict
@@ -13,6 +16,77 @@ from web_fragments.fragment import Fragment
 from mako.template import Template as MakoTemplate
 
 from lms.djangoapps.grades.course_grade_factory import CourseGradeFactory
+
+log = logging.getLogger(__name__)
+
+
+def get_date_format(issue_date):
+    """Pick the ``strptime`` format for a stored ``issue_date``.
+
+    Studio has written this field in more than one layout over time, so the layout is
+    inferred from the value rather than assumed. The position of the 4-digit year decides
+    which end it sits on; for the ambiguous two-slash cases the first component decides,
+    falling back to the historical ``%m/%d/%Y`` default when both parts could be a month
+    (``03/04/2026`` cannot be told apart and keeps the previous meaning).
+    """
+    parts = re.split(r'[/-]', issue_date)
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return DEFAULT_NUMBERIC_SHORT_DATE_SLASH_FORMAT
+
+    first, _middle, last = parts
+    separator = issue_date[4] if len(first) == 4 else issue_date[2]
+
+    if len(first) == 4:                      # YYYY<sep>MM<sep>DD
+        return "%Y" + separator + "%m" + separator + "%d"
+    if len(last) == 4:                       # MM<sep>DD<sep>YYYY or DD<sep>MM<sep>YYYY
+        day_first = int(first) > 12
+        return ("%d" + separator + "%m" if day_first else "%m" + separator + "%d") + separator + "%Y"
+    return DEFAULT_NUMBERIC_SHORT_DATE_SLASH_FORMAT
+
+
+def parse_issue_date(issue_date):
+    """Parse a stored ``issue_date``, returning ``None`` when it cannot be read.
+
+    Certificate rendering must not fail because one block carries a date in an
+    unexpected layout; the caller renders without a date instead.
+    """
+    if not issue_date:
+        return None
+    try:
+        return datetime.strptime(issue_date, get_date_format(issue_date))
+    except ValueError:
+        log.warning(
+            "Certificate block has an unparseable issue_date %r; rendering without a date.",
+            issue_date,
+        )
+        return None
+
+
+def render_author_template(template_source, values):
+    """Substitute ``${name}`` placeholders in an author-supplied certificate template.
+
+    This deliberately does **not** go through Mako. Mako offers no sandbox -- ``${expr}``
+    compiles to a Python expression, so ``${__import__('os').popen('id').read()}`` runs as
+    the web process. The template source is authored in Studio and stored in the course,
+    so it has to be treated as data, not code. Only the names in ``values`` are
+    substituted; anything else is left in place so a typo stays visible.
+
+    Any Mako control syntax is now literal text. That is a deliberate trade, but it must
+    be discoverable, so it is logged for an operator to fix the template.
+    """
+    def replace(match):
+        name = match.group(1)
+        if name not in values:
+            return match.group(0)
+        return escape(str(values[name] if values[name] is not None else ''))
+
+    if re.search(r'<%|^\s*%.*:', template_source, re.MULTILINE):
+        log.warning(
+            "Certificate template contains Mako control syntax, which is no longer executed; "
+            "it will appear as literal text in the rendered certificate."
+        )
+
+    return re.sub(r'\$\{\s*(\w+)\s*\}', replace, template_source)
 
 
 @XBlock.needs('user', 'i18n')
@@ -210,8 +284,13 @@ class CertificateXBlock(XBlock):
             # date_string = date.strftime('%B {}{} %Y'.format(day, suffix))
 
             if self.issue_date:
-                certificate_issue_date = datetime.strptime(self.issue_date, "%m/%d/%Y")
-                certificate_issue_date = strftime_localized(certificate_issue_date, 'NUMBERIC_SHORT_DATE_SLASH')
+                certificate_issue_date = parse_issue_date(self.issue_date)
+                if certificate_issue_date is None:
+                    certificate_issue_date = ''
+                else:
+                    certificate_issue_date = strftime_localized(
+                        certificate_issue_date, 'NUMBERIC_SHORT_DATE_SLASH'
+                    )
             else:
                 from courseware.models import StudentModule
                 from lms.djangoapps.grades.context import grading_context_for_course
@@ -245,27 +324,37 @@ class CertificateXBlock(XBlock):
                     certificate_issue_date = time_list[0]
                     certificate_issue_date = strftime_localized(certificate_issue_date, 'NUMBERIC_SHORT_DATE_SLASH')
 
-            pdf_string = self.html_template
-            mytemplate = MakoTemplate(pdf_string)
-            pdf_html = mytemplate.render(issue_date=certificate_issue_date,
-                                         certificate_title=self.title,
-                                         full_name=student.profile.name,
-                                         assignment_type=self.assignment_type_override or self.assignment_type,
-                                         platform_name=self.platform_name_override,
-                                         score=percentage,
-                                         threshold=self.success_threshold)
+            pdf_html = render_author_template(
+                self.html_template,
+                {
+                    'issue_date': certificate_issue_date,
+                    'certificate_title': self.title,
+                    'full_name': student.profile.name,
+                    'assignment_type': self.assignment_type_override or self.assignment_type,
+                    'platform_name': self.platform_name_override,
+                    'score': percentage,
+                    'threshold': self.success_threshold,
+                },
+            )
         else:
             if student and student.is_staff:
-                pdf_string = self.html_template
-                mytemplate = MakoTemplate(pdf_string)
-                certificate_issue_date = strftime_localized(self.issue_date, 'NUMBERIC_SHORT_DATE_SLASH') if self.issue_date else ''
-                pdf_html = mytemplate.render(issue_date=certificate_issue_date,
-                                             certificate_title=self.title,
-                                             full_name=student.profile.name,
-                                             assignment_type=self.assignment_type_override or self.assignment_type,
-                                             platform_name=self.platform_name_override,
-                                             score=0,
-                                             threshold=self.success_threshold)
+                staff_issue_date = parse_issue_date(self.issue_date)
+                certificate_issue_date = (
+                    strftime_localized(staff_issue_date, 'NUMBERIC_SHORT_DATE_SLASH')
+                    if staff_issue_date else ''
+                )
+                pdf_html = render_author_template(
+                    self.html_template,
+                    {
+                        'issue_date': certificate_issue_date,
+                        'certificate_title': self.title,
+                        'full_name': student.profile.name,
+                        'assignment_type': self.assignment_type_override or self.assignment_type,
+                        'platform_name': self.platform_name_override,
+                        'score': 0,
+                        'threshold': self.success_threshold,
+                    },
+                )
 
         return pdf_html, success, percentage
 
